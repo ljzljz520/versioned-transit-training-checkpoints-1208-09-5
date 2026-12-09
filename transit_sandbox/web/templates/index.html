@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>线网训练沙盘 · 存读档与版本对比</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #171e2e; --panel2: #1e2740; --line: #2a3550;
+    --text: #e6ebf5; --muted: #8a97b1; --accent: #4f8cff; --accent2: #37c99e;
+    --warn: #f0a94b; --old: #8a97b1; --new: #37c99e; --boundary: #f0a94b;
+    --held: #e06c8f;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text);
+    font:14px/1.5 -apple-system,"PingFang SC","Microsoft Yahei",sans-serif; }
+  header { padding:14px 22px; border-bottom:1px solid var(--line);
+    display:flex; align-items:baseline; gap:14px; background:var(--panel); }
+  header h1 { font-size:17px; margin:0; }
+  header .sub { color:var(--muted); font-size:12px; }
+  .wrap { display:grid; grid-template-columns:300px 1fr; gap:14px; padding:14px; }
+  .panel { background:var(--panel); border:1px solid var(--line);
+    border-radius:10px; padding:14px; }
+  .panel h2 { font-size:13px; margin:0 0 10px; color:var(--muted);
+    text-transform:uppercase; letter-spacing:.06em; }
+  .vcard { border:1px solid var(--line); border-radius:8px; padding:10px;
+    margin-bottom:10px; background:var(--panel2); }
+  .vcard.active { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .vcard .vn { font-weight:600; display:flex; justify-content:space-between; }
+  .vcard .meta { color:var(--muted); font-size:12px; margin:6px 0; }
+  .cp-list { margin-top:8px; }
+  .cp { display:flex; justify-content:space-between; align-items:center;
+    padding:5px 8px; border:1px solid var(--line); border-radius:6px;
+    margin-top:5px; font-size:12px; background:var(--panel); cursor:pointer; }
+  .cp:hover { border-color:var(--accent); }
+  .cp .step { color:var(--accent2); }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px;
+    padding:7px 12px; font-size:13px; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:8px 0; }
+  .row label { color:var(--muted); font-size:12px; }
+  input, select { background:var(--bg); color:var(--text); border:1px solid var(--line);
+    border-radius:6px; padding:6px 8px; font-size:13px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .topo { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+    padding:12px; min-height:340px; display:flex; flex-direction:column; }
+  .topo h3 { margin:0 0 4px; font-size:14px; display:flex; justify-content:space-between; }
+  .topo .tag { font-size:11px; color:var(--muted); font-weight:400; }
+  svg { width:100%; height:280px; background:var(--bg); border-radius:8px; }
+  .node { stroke:#0f1420; stroke-width:1; }
+  .edge { stroke:#3a4763; stroke-width:.7; opacity:.55; }
+  .edge.new { stroke:var(--new); stroke-width:1.4; opacity:.95; }
+  .legend { display:flex; gap:14px; font-size:11px; color:var(--muted); margin-top:6px; flex-wrap:wrap;}
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; }
+  .progress { height:8px; background:var(--bg); border-radius:5px; overflow:hidden; margin:6px 0; }
+  .progress > div { height:100%; background:linear-gradient(90deg,var(--accent),var(--accent2)); }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; font-size:12px; }
+  .kv .k { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th,td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); }
+  .pill { font-size:11px; padding:1px 7px; border-radius:10px; background:var(--panel2);
+    color:var(--muted); border:1px solid var(--line); }
+  .toast { position:fixed; right:18px; bottom:18px; background:var(--panel2);
+    border:1px solid var(--accent); padding:10px 14px; border-radius:8px;
+    opacity:0; transition:opacity .25s; max-width:380px; }
+  .toast.show { opacity:1; }
+  .muted { color:var(--muted); }
+  .score-big { font-size:22px; color:var(--accent2); font-variant-numeric:tabular-nums; }
+  .diffbar { display:flex; height:10px; border-radius:5px; overflow:hidden; margin:6px 0; }
+  .diffbar .shared { background:var(--old); } .diffbar .onlyr { background:var(--new); }
+  .diffbar .onlyl { background:var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>线网训练沙盘</h1>
+  <span class="sub">按线网版本存盘 · 随时读档续训 · 新旧并排对比 · 断点恢复可验证</span>
+</header>
+
+<div class="wrap">
+  <!-- 左栏：版本与存档 -->
+  <div>
+    <div class="panel">
+      <h2>线网版本与存档点</h2>
+      <div id="versions"></div>
+    </div>
+  </div>
+
+  <!-- 右栏：会话、拓扑、训练 -->
+  <div>
+    <div class="panel" style="margin-bottom:14px">
+      <h2>训练会话</h2>
+      <div id="session-empty" class="muted">
+        从左侧选择一个版本“从初始权重开训”，或点某个存档点“读档续训”。
+      </div>
+      <div id="session-box" style="display:none">
+        <div class="row">
+          <strong id="s-version"></strong>
+          <span class="pill" id="s-digest"></span>
+        </div>
+        <div class="kv">
+          <span class="k">训练步数</span><span id="s-step"></span>
+          <span class="k">行程消费</span><span><span id="s-consumed"></span> / <span id="s-total"></span></span>
+        </div>
+        <div class="progress"><div id="s-bar" style="width:0%"></div></div>
+
+        <div class="row">
+          <label>模式</label>
+          <select id="t-mode">
+            <option value="centralized">集中式（单进程全批）</option>
+            <option value="distributed">多席位分区</option>
+          </select>
+          <label>席位数</label><input id="t-seats" type="number" value="3" min="1" max="16" style="width:64px">
+          <label>布局种子</label><input id="t-layout" type="number" value="11" style="width:80px">
+          <label>步</label><input id="t-steps" type="number" value="3" min="1" style="width:60px">
+          <label>批大小</label><input id="t-batch" type="number" value="64" min="1" style="width:72px">
+          <button id="btn-train">训练</button>
+          <button id="btn-seats" class="ghost" title="预览边界站在当前布局下的席位归属">预览席位</button>
+        </div>
+        <div class="row">
+          <input id="cp-name" placeholder="存档点名，如 step12" style="width:180px">
+          <button id="btn-save" class="ghost">存盘</button>
+          <span id="seat-preview" class="muted" style="font-size:12px"></span>
+        </div>
+        <div class="row">
+          <strong>留出站预测分</strong>
+          <table><thead><tr><th>站</th><th>预测分</th></tr></thead>
+          <tbody id="held-body"></tbody></table>
+        </div>
+        <div class="row">
+          <h2 style="margin:6px 0 0">步次损失</h2>
+          <table style="max-height:180px;display:block;overflow:auto">
+            <thead><tr><th>步</th><th>行程区间</th><th>批大小</th><th>loss</th></tr></thead>
+            <tbody id="hist-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>可交互预测（当前会话）</h2>
+      <div class="row">
+        <label>源站</label><select id="p-src"></select>
+        <label>目的站</label><select id="p-dst"></select>
+        <button id="btn-predict">预测客流分</button>
+        <span class="score-big" id="p-score">—</span>
+      </div>
+    </div>
+
+    <div class="panel" style="margin-top:14px">
+      <h2>新旧线网并排对比</h2>
+      <div class="row">
+        <label>左图</label><select id="cmp-left"></select>
+        <label>右图</label><select id="cmp-right"></select>
+        <button id="btn-compare">对比</button>
+      </div>
+      <div id="diff-summary" class="muted"></div>
+      <div class="diffbar" id="diff-bar" style="display:none"></div>
+      <div class="grid2" style="margin-top:10px">
+        <div class="topo"><h3 id="l-title">左图 <span class="tag"></span></h3><svg id="svg-left"></svg>
+          <div class="legend"><span><i class="dot" style="background:var(--boundary)"></i>边界站</span>
+          <span><i class="dot" style="background:var(--held)"></i>留出站</span>
+          <span><i class="dot" style="background:var(--accent)"></i>普通站</span></div></div>
+        <div class="topo"><h3 id="r-title">右图 <span class="tag"></span></h3><svg id="svg-right"></svg>
+          <div class="legend"><span><i class="dot" style="background:var(--new)"></i>新版独有边</span>
+          <span><i class="dot" style="background:#3a4763"></i>共有边</span></div></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let VERSIONS = [], SESSION = null, STATION_OPTS = [];
+
+async function api(url, body) {
+  const opt = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {};
+  const r = await fetch(url, opt);
+  if (!r.ok) throw new Error((await r.json().catch(()=>({}))).error || r.statusText);
+  return r.json();
+}
+const toast = (msg) => { const t=$('toast'); t.textContent=msg; t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 2600); };
+
+async function loadVersions() {
+  VERSIONS = await api('/api/versions');
+  const box = $('versions'); box.innerHTML='';
+  for (const v of VERSIONS) {
+    const card = document.createElement('div');
+    card.className='vcard'; card.id='card-'+v.version;
+    card.innerHTML = `
+      <div class="vn"><span>${v.version}</span><span class="pill">${v.edges} 边</span></div>
+      <div class="meta">${v.stations} 站 · ${v.boundary} 边界 · ${v.held_out} 留出 · digest ${v.digest.slice(0,10)}…</div>
+      <div class="row" style="margin:4px 0">
+        <button onclick="openFresh('${v.version}')">从初始权重开训</button>
+      </div>
+      <div class="cp-list">${(v.checkpoints||[]).map(c=>`
+        <div class="cp" onclick="openCp('${v.version}','${c.name}')">
+          <span>存点 ${c.name} <span class="muted">· ${c.note||''}</span></span>
+          <span class="step">step ${c.step} · ${c.consumed} 行程</span>
+        </div>`).join('') || '<span class="muted">暂无存档点</span>'}</div>`;
+    box.appendChild(card);
+  }
+  for (const sel of [$('cmp-left'), $('cmp-right')]) {
+    sel.innerHTML = VERSIONS.map(v=>`<option>${v.version}</option>`).join('');
+  }
+  $('cmp-right').selectedIndex = Math.min(1, VERSIONS.length-1);
+}
+
+async function openFresh(version) {
+  SESSION = await api('/api/session/fresh', {version});
+  renderSession(); toast(`已从初始权重打开 ${version}`);
+}
+async function openCp(version, name) {
+  SESSION = await api('/api/session/open', {version, checkpoint:name});
+  renderSession(); toast(`已读档 ${name}：step ${SESSION.step}，消费 ${SESSION.consumed} 条行程`);
+}
+
+function renderSession() {
+  $('session-empty').style.display='none';
+  $('session-box').style.display='block';
+  const s = SESSION;
+  $('s-version').textContent = s.version;
+  $('s-digest').textContent = 'topo ' + s.topology_digest.slice(0,12);
+  $('s-step').textContent = s.step;
+  $('s-consumed').textContent = s.consumed;
+  $('s-total').textContent = s.n_trips;
+  $('s-bar').style.width = (100*s.consumed/s.n_trips).toFixed(2)+'%';
+  $('held-body').innerHTML = Object.entries(s.held_out)
+    .map(([k,v])=>`<tr><td>${STATION_OPTS[k]||k}</td><td>${v.toFixed(6)}</td></tr>`).join('');
+  $('hist-body').innerHTML = s.history.slice().reverse()
+    .map(h=>`<tr><td>${h.step}</td><td>${h.trip_start}–${h.trip_end}</td><td>${h.batch}</td><td>${h.loss.toFixed(6)}</td></tr>`).join('');
+  document.querySelectorAll('.vcard').forEach(c=>c.classList.remove('active'));
+  const card=$('card-'+s.version); if(card) card.classList.add('active');
+}
+
+async function loadStationOptions(version) {
+  const t = await api('/api/topology/'+version+'?limit=1');
+  STATION_OPTS = t.stations.map(x=>x.name);
+  for (const sel of [$('p-src'), $('p-dst')]) {
+    sel.innerHTML = t.stations.map(x=>`<option value="${x.id}">${x.name}${x.boundary?' ·边界':''}${x.held_out?' ·留出':''}</option>`).join('');
+  }
+  $('p-dst').selectedIndex = Math.min(6, t.n_stations-1);
+}
+
+$('btn-train').onclick = async () => {
+  if (!SESSION) return toast('请先打开一个训练会话');
+  $('btn-train').disabled = true;
+  try {
+    SESSION = await api('/api/train', {
+      version: SESSION.version, mode:$('t-mode').value,
+      n_seats:+$('t-seats').value, layout_seed:+$('t-layout').value,
+      steps:+$('t-steps').value, batch_size:+$('t-batch').value,
+    });
+    renderSession();
+  } catch(e) { toast('训练失败：'+e.message); }
+  $('btn-train').disabled = false;
+};
+
+$('btn-save').onclick = async () => {
+  if (!SESSION) return;
+  const name = $('cp-name').value.trim() || ('step'+SESSION.step);
+  await api('/api/checkpoint', {version:SESSION.version, name});
+  toast(`已存盘 ${name}`); await loadVersions(); renderSession();
+};
+
+$('btn-seats').onclick = async () => {
+  if (!SESSION) return;
+  const q = new URLSearchParams({n_seats:$('t-seats').value, layout_seed:$('t-layout').value});
+  const r = await api(`/api/seats/${SESSION.version}?${q}`);
+  $('seat-preview').textContent = '边界站席位：' +
+    Object.entries(r.boundary_seats).map(([s,seat])=>`${STATION_OPTS[s]||s}→席${seat}`).join('  ');
+};
+
+$('btn-predict').onclick = async () => {
+  if (!SESSION) return toast('请先打开会话');
+  const r = await api('/api/predict', {version:SESSION.version,
+    src:+$('p-src').value, dst:+$('p-dst').value});
+  $('p-score').textContent = r.score.toFixed(6);
+};
+
+// ---- 拓扑渲染（确定性环形布局，前端纯 SVG） ----
+function renderTopo(svgId, topo, highlightNew) {
+  const svg = $(svgId); svg.innerHTML='';
+  const W=svg.clientWidth||520, H=280, cx=W/2, cy=H/2, R=Math.min(W,H)/2-30;
+  const n = topo.stations.length;
+  const pos = topo.stations.map((_,i)=>{
+    const a = (i/n)*Math.PI*2 - Math.PI/2;
+    return [cx+R*Math.cos(a), cy+R*Math.sin(a)];
+  });
+  const NS='http://www.w3.org/2000/svg';
+  const newSet = new Set((highlightNew||[]).map(e=>e[0]+'-'+e[1]));
+  for (const e of topo.edges) {
+    const l=document.createElementNS(NS,'line');
+    const [x1,y1]=pos[e.src], [x2,y2]=pos[e.dst];
+    l.setAttribute('x1',x1);l.setAttribute('y1',y1);l.setAttribute('x2',x2);l.setAttribute('y2',y2);
+    l.setAttribute('class','edge'+(newSet.has(e.src+'-'+e.dst)?' new':''));
+    svg.appendChild(l);
+  }
+  topo.stations.forEach((s,i)=>{
+    const c=document.createElementNS(NS,'circle');
+    const [x,y]=pos[i];
+    c.setAttribute('cx',x);c.setAttribute('cy',y);c.setAttribute('r', s.held_out?6: s.boundary?5:4);
+    c.setAttribute('class','node');
+    c.setAttribute('fill', s.held_out?'var(--held)': s.boundary?'var(--boundary)':'var(--accent)');
+    const t=document.createElementNS(NS,'title'); t.textContent=s.name; c.appendChild(t);
+    svg.appendChild(c);
+  });
+}
+
+$('btn-compare').onclick = async () => {
+  const left=$('cmp-left').value, right=$('cmp-right').value;
+  const [tl, tr, d] = await Promise.all([
+    api(`/api/topology/${left}?limit=1500`),
+    api(`/api/topology/${right}?limit=1500`),
+    api(`/api/diff?left=${left}&right=${right}`),
+  ]);
+  $('l-title').innerHTML = `${left} <span class="tag">${tl.n_edges} 边 / ${tl.n_stations} 站</span>`;
+  $('r-title').innerHTML = `${right} <span class="tag">${tr.n_edges} 边 / ${tr.n_stations} 站</span>`;
+  renderTopo('svg-left', tl, []);
+  renderTopo('svg-right', tr, d.only_right_sample);
+  const total = d.shared + d.only_left + d.only_right || 1;
+  $('diff-summary').innerHTML =
+    `共有边 <b>${d.shared}</b> · 仅左图 ${d.only_left} · <b style="color:var(--new)">仅右图（新版独有）${d.only_right}</b>`;
+  const bar=$('diff-bar'); bar.style.display='flex';
+  bar.innerHTML = `<div class="shared" style="width:${100*d.shared/total}%"></div>
+    <div class="onlyl" style="width:${100*d.only_left/total}%"></div>
+    <div class="onlyr" style="width:${100*d.only_right/total}%"></div>`;
+};
+
+(async function init(){
+  await loadVersions();
+  if (VERSIONS.length) await loadStationOptions(VERSIONS[0].version);
+  $('btn-compare').click();
+})();
+</script>
+</body>
+</html>
