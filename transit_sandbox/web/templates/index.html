@@ -167,6 +167,45 @@
           <span><i class="dot" style="background:#3a4763"></i>共有边</span></div></div>
       </div>
     </div>
+
+    <div class="panel" style="margin-top:14px">
+      <h2>旧城导览册复刻</h2>
+      <div class="row">
+        <label>当季历史图</label><select id="q-era"></select>
+        <button id="btn-survey" class="ghost">看当季候选清单</button>
+        <span id="survey-summary" class="muted" style="font-size:12px"></span>
+      </div>
+      <table style="margin:6px 0"><thead><tr><th>起点</th><th>终点</th><th>路段</th><th>通行分</th><th>判定</th></tr></thead>
+      <tbody id="survey-body"></tbody></table>
+
+      <div class="row" style="margin-top:12px">
+        <label>签号</label><input id="card-id" placeholder="如 Q1-01" style="width:110px">
+        <label>封面年代</label><select id="card-era"></select>
+        <label>路线(全局站号, 逗号分隔)</label>
+        <input id="card-route" value="0,5,24,22,21,20" style="width:220px">
+        <button id="btn-import">迁入旧签</button>
+      </div>
+      <div class="row">
+        <label>签发时封面年代</label><select id="issue-era"></select>
+        <button id="btn-trace" class="ghost">当季试走</button>
+        <button id="btn-check" class="ghost">沿途核站</button>
+        <button id="btn-issue">签发</button>
+      </div>
+      <div id="card-status" class="muted"></div>
+      <table style="margin:6px 0"><thead><tr><th>签号</th><th>封面</th><th>季度</th><th>状态</th><th>备注</th></tr></thead>
+      <tbody id="cards-body"></tbody></table>
+      <div id="card-trace" class="muted"></div>
+    </div>
+
+    <div class="panel" style="margin-top:14px">
+      <h2>跨季增量重算（两分区各 2000 修订）</h2>
+      <div class="row">
+        <label>季节</label><select id="rc-era"></select>
+        <button id="btn-recompute" class="ghost">重走受影响 100 条路线</button>
+        <span id="rc-summary" class="muted" style="font-size:12px"></span>
+      </div>
+      <div id="rc-detail" class="muted"></div>
+    </div>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -334,7 +373,90 @@ $('btn-compare').onclick = async () => {
   await loadVersions();
   if (VERSIONS.length) await loadStationOptions(VERSIONS[0].version);
   $('btn-compare').click();
+  await loadQuarters();
+  await loadCards();
 })();
+
+// ---- 旧城导览册 ----
+let QUARTERS = [];
+async function loadQuarters() {
+  QUARTERS = await api('/api/quarters');
+  for (const sel of ['q-era','card-era','issue-era','rc-era']) {
+    $(sel).innerHTML = QUARTERS.map(q=>`<option value="${q.era}">${q.era}</option>`).join('');
+  }
+  if (QUARTERS.length) $('q-era').value = QUARTERS[0].era;
+}
+
+$('btn-survey').onclick = async () => {
+  const era = $('q-era').value;
+  const s = await api('/api/survey/'+era);
+  $('survey-summary').textContent = `${era} · 参数摘要 ${s.params_digest.slice(0,10)}…`;
+  $('survey-body').innerHTML = s.entries.map(e=>`<tr>
+    <td>${e.src_key}</td><td>${e.dst_key}</td>
+    <td>${e.edge_present?'有':'缺'}</td>
+    <td>${e.score==null?'—':e.score.toFixed(6)}</td>
+    <td>${e.verdict}${e.note?' · '+e.note:''}</td></tr>`).join('');
+};
+
+$('btn-import').onclick = async () => {
+  const route = $('card-route').value.split(',').map(x=>+x.trim()).filter(x=>!isNaN(x));
+  const card = await api('/api/cards/import', {
+    card_id: $('card-id').value.trim(), title: $('card-id').value.trim(),
+    cover_era: $('card-era').value, route_keys: route,
+  });
+  toast(`迁入 ${card.card_id}：${card.status}`);
+  $('card-status').textContent = `${card.card_id} · ${card.status} · ${card.note}`;
+  await loadCards();
+};
+
+async function loadCards() {
+  const cards = await api('/api/cards');
+  $('cards-body').innerHTML = cards.map(c=>`<tr>
+    <td>${c.card_id}</td><td>${c.cover_era||'—'}</td><td>${c.era||'—'}</td>
+    <td>${c.status}</td><td>${c.note||''}</td></tr>`).join('');
+}
+
+$('btn-trace').onclick = async () => {
+  const id = $('card-id').value.trim() || $('card-status').textContent.split(' ')[0];
+  if (!id) return toast('请先填写签号');
+  try {
+    const c = await api(`/api/cards/${id}/trace`, {});
+    $('card-status').textContent = `${id} · ${c.status} · ${c.note}`;
+    $('card-trace').textContent = c.trace.map(s=>`${s.from_key}→${s.to_key}`+
+      (s.score!=null?` ${s.score.toFixed(5)}${s.passable?' ✓':' ✗'}`:' 缺路段')).join('  |  ');
+    await loadCards();
+  } catch(e) { toast('试走失败：'+e.message); }
+};
+
+$('btn-check').onclick = async () => {
+  const id = $('card-id').value.trim();
+  try {
+    const c = await api(`/api/cards/${id}/check`, {});
+    toast(`核站 ${id}：${c.status}`); $('card-status').textContent = `${id} · ${c.status} · ${c.note}`;
+    await loadCards();
+  } catch(e) { toast('核站失败：'+e.message); }
+};
+
+$('btn-issue').onclick = async () => {
+  const id = $('card-id').value.trim();
+  try {
+    const c = await api(`/api/cards/${id}/issue`, {signed_era:$('issue-era').value});
+    toast(`签发 ${id}：${c.issued.signed_era}`);
+    $('card-status').textContent = `${id} · ${c.status} · ${c.note}`;
+    await loadCards();
+  } catch(e) { toast('签发失败：'+e.message); }
+};
+
+$('btn-recompute').onclick = async () => {
+  try {
+    const r = await api('/api/recompute', {version:$('rc-era').value, workers:2});
+    $('rc-summary').textContent =
+      `耗时 ${(r.elapsed_s*1000).toFixed(1)} ms · ${r.n_routes} 条路线 · ` +
+      `分区 ${r.affected_per_partition.join('/')} · ${r.within_budget?'≤1s 达标':'超时'}`;
+    $('rc-detail').textContent = r.results.slice(0,6).map(x=>
+      `#${x.route_id}(${'P'+x.partition}) ${x.passable?'可走':'中断'}`).join('  ');
+  } catch(e) { toast('重算失败：'+e.message); }
+};
 </script>
 </body>
 </html>

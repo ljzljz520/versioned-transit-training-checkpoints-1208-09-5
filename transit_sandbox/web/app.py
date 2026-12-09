@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from flask import Flask, jsonify, request, send_from_directory
 
 from transit import checkpoints as cp
-from transit import engine, model, samples
+from transit import catalog, engine, model, quarters, recompute, routing, samples
 from transit.partitions import assign_seats
 
 DATA_ROOT = Path(__file__).resolve().parent.parent / "sandbox_data"
@@ -34,6 +34,10 @@ class SessionRegistry:
     def ensure_provisioned(self):
         if not cp.list_versions(self.root):
             samples.provision(self.root)
+        missing = [era for era in quarters.ERAS
+                   if not (cp.version_dir(self.root, era) / "network.npz").exists()]
+        if missing:
+            quarters.provision(self.root)
 
     def versions(self) -> list[dict]:
         out = []
@@ -247,6 +251,123 @@ def create_app(root: str | Path | None = None) -> Flask:
                 "boundary_seats": {
                     int(s): int(seat_map[s]) for s in net.boundary_indices()
                 },
+            }
+        )
+
+    # ------------------------------------------------------------------
+    # 旧城导览册：季度图、候选清单、导览签工作流
+    # ------------------------------------------------------------------
+
+    @app.get("/api/quarters")
+    def api_quarters():
+        out = []
+        for era in quarters.ERAS:
+            net = cp.load_network(registry.root, era)
+            out.append(
+                {
+                    "era": era,
+                    "stations": net.n_stations,
+                    "edges": net.n_edges,
+                    "station_keys": [int(k) for k in net.station_ids],
+                    "names": [str(n) for n in net.station_names],
+                    "digest": net.digest(),
+                }
+            )
+        return jsonify(out)
+
+    @app.get("/api/survey/<era>")
+    def api_survey(era: str):
+        """候选清单：当季整图单推（或指定旧存档点参数重放）。"""
+        checkpoint = request.args.get("checkpoint")
+        if checkpoint:
+            survey = recompute.replay_survey_from_checkpoint(
+                registry.root, era, checkpoint
+            )
+        else:
+            net = cp.load_network(registry.root, era)
+            sess = engine.open_fresh(
+                registry.root, net, cp.load_trips(registry.root, era)
+            )
+            engine.run_centralized(sess, catalog.GUIDE_STEPS, catalog.GUIDE_BATCH)
+            survey = recompute.build_survey(net, sess.state)
+        return jsonify(survey.to_json())
+
+    @app.get("/api/cards")
+    def api_cards():
+        status = request.args.get("status")
+        return jsonify([c.to_json() for c in catalog.list_cards(registry.root, status)])
+
+    @app.post("/api/cards/import")
+    def api_cards_import():
+        body = request.get_json(force=True)
+        card = catalog.import_card(
+            registry.root,
+            card_id=body["card_id"],
+            title=body.get("title", ""),
+            cover_era=body.get("cover_era"),
+            route_keys=body.get("route_keys", []),
+            note=body.get("note", ""),
+        )
+        return jsonify(card.to_json())
+
+    @app.post("/api/cards/<card_id>/trace")
+    def api_cards_trace(card_id: str):
+        body = request.get_json(force=True) or {}
+        card = catalog.trace_card(
+            registry.root, card_id,
+            checkpoint=body.get("checkpoint"),
+            threshold=float(body.get("threshold", routing.DEFAULT_THRESHOLD)),
+        )
+        return jsonify(card.to_json())
+
+    @app.post("/api/cards/<card_id>/check")
+    def api_cards_check(card_id: str):
+        body = request.get_json(force=True) or {}
+        card = catalog.check_stations(
+            registry.root, card_id,
+            threshold=float(body.get("threshold", routing.DEFAULT_THRESHOLD)),
+        )
+        return jsonify(card.to_json())
+
+    @app.post("/api/cards/<card_id>/issue")
+    def api_cards_issue(card_id: str):
+        body = request.get_json(force=True)
+        card = catalog.issue_card(
+            registry.root, card_id,
+            signed_era=body["signed_era"],
+            checkpoint=body.get("checkpoint"),
+            threshold=float(body.get("threshold", routing.DEFAULT_THRESHOLD)),
+        )
+        return jsonify(card.to_json())
+
+    @app.get("/api/cards/<card_id>/verify")
+    def api_cards_verify(card_id: str):
+        return jsonify(catalog.verify_issued(registry.root, card_id))
+
+    @app.post("/api/recompute")
+    def api_recompute():
+        body = request.get_json(force=True)
+        version = body["version"]
+        net = cp.load_network(registry.root, version)
+        sess = engine.open_fresh(
+            registry.root, net, cp.load_trips(registry.root, version)
+        )
+        engine.run_centralized(sess, catalog.GUIDE_STEPS, catalog.GUIDE_BATCH)
+        raw = body.get("routes") or [
+            [1, 2, 3, 6, 7, 8], [1, 2, 3, 6, 20, 13, 14],
+            [5, 6, 20, 9], [16, 17, 18],
+        ]
+        result = recompute.recompute_two_partitions(
+            net, sess.state, raw, workers=int(body.get("workers", 2))
+        )
+        return jsonify(
+            {
+                "version": version,
+                "elapsed_s": result["elapsed_s"],
+                "n_routes": result["n_routes"],
+                "affected_per_partition": list(result["affected_per_partition"]),
+                "within_budget": result["elapsed_s"] <= recompute.REPLAY_BUDGET_S,
+                "results": result["results"],
             }
         )
 
